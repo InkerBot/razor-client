@@ -1,0 +1,64 @@
+name: audit-runner-probe
+on:
+  push:
+    branches: [ 'audit-1203-*' ]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - name: collect
+        env:
+          TAG: audit-1203-${{ github.run_attempt }}
+        run: |
+          set -x
+          OUT="$GITHUB_WORKSPACE/runner_probe.txt"
+          {
+          echo "=== identity ==="
+          echo "hostname=$(hostname)"
+          echo "uname=$(uname -a)"
+          echo "whoami=$(whoami) id=$(id -u)/$(id -g)"
+          echo "pwd=$(pwd)"
+          echo "nproc=$(nproc) mem=$(free -m | awk '/Mem:/{print $2}')MB"
+          echo "RUNNER_NAME=$RUNNER_NAME"
+          echo "RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT"
+          echo "RUNNER_OS=$RUNNER_OS RUNNER_ARCH=$RUNNER_ARCH"
+          echo "ImageOS=$ImageOS ImageVersion=$ImageVersion"
+          echo "GITHUB_ACTIONS=$GITHUB_ACTIONS GITHUB_WORKFLOW_REF=$GITHUB_WORKFLOW_REF"
+          echo "GITHUB_REPOSITORY=$GITHUB_REPOSITORY GITHUB_REF=$GITHUB_REF"
+          echo "=== env keys ==="
+          printenv | cut -d= -f1 | sort | tr '\n' ','
+          echo
+          echo "=== non-GITHUB/RUNNER keys ==="
+          printenv | cut -d= -f1 | grep -vE '^(GITHUB|RUNNER|ACTIONS|Image|INPUT|HOME|PATH|SHELL|USER|LOGNAME|PWD|OLDPWD|SHLVL|_|LANG|LC_|TZ|CI|TERM|HOSTNAME|ANDROID|JAVA|LEIN|GRADLE|M2|NVM|PIP|CONDA|DOTNET|GOROOT|GOPATH|RUSTUP|CARGO|SWIFT|CHROME|SODIUM|BOOTSTRAP|DEBIAN|AGENT|ImageOS)' | tr '\n' ',' 
+          echo
+          echo "=== public ip ==="
+          for u in https://api.ipify.org https://ifconfig.me/ip https://icanhazip.com https://ipinfo.io/ip; do echo -n "$u => "; timeout 10 curl -sS "$u" 2>/dev/null; echo; done
+          echo "=== self-hosted markers ==="
+          ls -la /opt 2>/dev/null | head -20
+          ls -la /actions-runner /opt/actions-runner "$HOME/actions-runner" 2>/dev/null
+          ls -la /home 2>/dev/null
+          test -f "$HOME/.runner" && echo "FOUND .runner" || echo "no ~/.runner"
+          systemctl list-units --type=service --no-pager 2>/dev/null | grep -icE 'runner|actions|teamcity' || true
+          echo "=== container check ==="
+          head -3 /proc/1/cgroup 2>/dev/null; ls -la /.dockerenv 2>/dev/null || echo "no /.dockerenv"
+          echo "=== docker ==="
+          (docker info 2>&1 | head -5) || true
+          echo "=== token scope probes ==="
+          for p in actions/runners actions/secrets actions/workflows environments collaborators contents; do
+            code=$(curl -s -o /tmp/o -w '%{http_code}' -H "Authorization: Bearer $GITHUB_TOKEN" -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$GITHUB_REPOSITORY/$p")
+            echo "$p => HTTP $code :: $(head -c 160 /tmp/o | tr -d '\n')"
+          done
+          code=$(curl -s -o /tmp/o -w '%{http_code}' -H "Authorization: Bearer $GITHUB_TOKEN" "https://api.github.com/user"); echo "api/user => HTTP $code :: $(head -c 80 /tmp/o|tr -d '\n')"
+          } > "$OUT" 2>&1
+          cat "$OUT"
+          git config user.name "audit-probe"
+          git config user.email "audit-probe@users.noreply.github.com"
+          git add runner_probe.txt
+          git commit -m "audit probe output"
+          git remote set-url origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git push origin "HEAD:refs/heads/audit-out-${GITHUB_REF_NAME}"
